@@ -5,10 +5,12 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parent
 SDK_REV = 'dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0'
+VERSION = re.search(r'^#define QM_VERSION "([^"]+)"', (ROOT / 'src/matcher.h').read_text(), re.M).group(1)
 
 
 def build(host=False, sanitize=False, sdk=None):
@@ -45,11 +47,12 @@ def build(host=False, sanitize=False, sdk=None):
         target = output / 'QSSR.SDK.Matcher.elf'
     subprocess.run([compiler, *flags, *map(str, sources), '-o', str(target)], check=True, cwd=ROOT)
     if not host:
-        info = {'version': '1.0.1', 'sdk_commit': SDK_REV, 'elf_bytes': target.stat().st_size,
+        info = {'version': VERSION, 'sdk_commit': SDK_REV, 'elf_bytes': target.stat().st_size,
                 'elf_sha256': hashlib.sha256(target.read_bytes()).hexdigest(),
                 'sdk_runtime_sha256': runtime_sha,
                 'data_folder': '/data/qssrconversion', 'game_process_memory_access': False,
-                'loads_or_injects_modules': False, 'console_tested': False}
+                'loads_or_injects_modules': False, 'mode': 'running-game-single-conversion',
+                'exits_after_conversion': True, 'console_tested': False}
         info['compiler'] = subprocess.check_output([compiler, '--version'], text=True).splitlines()[0]
         (output / 'build-info.json').write_text(json.dumps(info, indent=2) + '\n')
     print(target, target.stat().st_size, 'bytes', flush=True)

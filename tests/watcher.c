@@ -23,14 +23,14 @@ int main(void) {
     struct kinfo_proc game={.ki_structsize=1096,.ki_pid=93,.ki_start={10,20}};
     strcpy(system.ki_comm,"SceShellCore");strcpy(game.ki_comm,"eboot.bin");
     memcpy(process_records,&system,sizeof system);memcpy(process_records+1096,&game,sizeof game);
-    struct process result[16];
-    if(processes(result)!=1 || result[0].pid!=93 || strcmp(result[0].title,"PPSA99962") ||
+    struct process result[16];struct scan scan;
+    if(processes(result,&scan)!=1 || result[0].pid!=93 || strcmp(result[0].title,"PPSA99962") ||
        result[0].start.tv_sec!=10 || result[0].start.tv_usec!=20) return 1;
     invalid_title=1;
-    if(processes(result)!=0) return 2;
+    if(processes(result,&scan)!=0 || scan.rejected!=1) return 2;
     invalid_title=0;
     memset(process_records,0,4);
-    if(processes(result)!=0) return 3;
-    puts("Production watcher: app-info title offset, variable process-record stride and invalid metadata checks passed");
+    if(processes(result,&scan)!=-1 || scan.error!=EINVAL) return 3;
+    puts("Process discovery: app-info title offset, variable process-record stride and invalid metadata checks passed");
     return 0;
 }

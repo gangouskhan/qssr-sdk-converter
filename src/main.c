@@ -57,44 +57,56 @@ static int app_title(pid_t pid,char out[10]) {
     return qm_title_id(out);
 }
 struct process { pid_t pid;struct timeval start;char title[10]; };
-static int processes(struct process out[16]) {
+struct scan {unsigned records,candidates,rejected;int error;};
+static int processes(struct process out[16],struct scan *scan) {
     int mib[]={CTL_KERN,KERN_PROC,KERN_PROC_PROC,0};size_t size=0;
-    if(sysctl(mib,4,NULL,&size,NULL,0) || !size || size>16*1024*1024) return -1;
-    uint8_t *buffer=malloc(size);if(!buffer) return -1;
-    if(sysctl(mib,4,buffer,&size,NULL,0)) {free(buffer);return -1;}
+    memset(scan,0,sizeof *scan);
+    if(sysctl(mib,4,NULL,&size,NULL,0)) {scan->error=errno;return -1;}
+    if(!size || size>16*1024*1024-65536) {scan->error=EOVERFLOW;return -1;}
+    /* Processes can appear between the two sysctl calls. Leave room for new
+     * records, and follow each returned record's size (1096 on 14.42), not
+     * sizeof(struct kinfo_proc) from the SDK (1088). */
+    size+=65536;
+    uint8_t *buffer=malloc(size);if(!buffer) {scan->error=ENOMEM;return -1;}
+    if(sysctl(mib,4,buffer,&size,NULL,0)) {scan->error=errno;free(buffer);return -1;}
     int count=0;
-    for(size_t offset=0;offset+sizeof(int)<=size && count<16;) {
+    for(size_t offset=0;offset<size;) {
+        if(size-offset<sizeof(int)) {scan->error=EINVAL;free(buffer);return -1;}
         int step;memcpy(&step,buffer+offset,sizeof step);
         size_t needed=offsetof(struct kinfo_proc,ki_comm)+sizeof(((struct kinfo_proc *)0)->ki_comm);
         size_t end=offsetof(struct kinfo_proc,ki_start)+sizeof(((struct kinfo_proc *)0)->ki_start);
         if(needed<end) needed=end;
-        if(step<=0 || (size_t)step>size-offset || (size_t)step<needed) break;
+        if(step<=0 || (size_t)step>size-offset || (size_t)step<needed) {
+            scan->error=EINVAL;free(buffer);return -1;
+        }
         struct kinfo_proc p={0};
         memcpy(&p,buffer+offset,(size_t)step<sizeof p?(size_t)step:sizeof p);
         offset+=(size_t)step;
+        scan->records++;
         if(p.ki_pid<=0 || p.ki_pid==getpid() || strncmp(p.ki_comm,"eboot.bin",9) || p.ki_comm[9]) continue;
+        scan->candidates++;
         struct process item={.pid=p.ki_pid,.start=p.ki_start};
-        if(app_title(p.ki_pid,item.title)) out[count++]=item;
+        if(!app_title(p.ki_pid,item.title)) {scan->rejected++;continue;}
+        if(count==16) {scan->error=EOVERFLOW;free(buffer);return -1;}
+        out[count++]=item;
     }
     free(buffer);return count;
 }
-static uint64_t milliseconds(void) {
-    struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
-    return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;
-}
-struct seen { struct process process;uint64_t since,next;int used,visible,finished;char error[512]; };
 static int same(const struct process *a,const struct process *b) {
     return a->pid==b->pid && a->start.tv_sec==b->start.tv_sec &&
            a->start.tv_usec==b->start.tv_usec && !strcmp(a->title,b->title);
 }
+static int still_running(const struct process *expected) {
+    struct process running[16];struct scan scan;
+    int n=processes(running,&scan);
+    if(n<0) return 0;
+    for(int i=0;i<n;i++) if(same(expected,&running[i])) return 1;
+    return 0;
+}
 int main(void) {
     int lock=claim();
-    if(lock<0) {notify("already running, or cannot acquire its instance port");return 1;}
+    if(lock<0) {notify("another converter is running, or its instance port is unavailable");return 1;}
     if(!qm_directory(QM_ROOT)) {notify("cannot open " QM_ROOT);close(lock);return 1;}
-    struct stat initial_stop;
-    if(!lstat(QM_ROOT "/stop",&initial_stop)) {
-        notify("remove " QM_ROOT "/stop before starting again");close(lock);return 0;
-    }
     (void)syscall(SYS_thr_set_name,-1,"QSSR.SDK.Matcher");
     int fd=open(QM_ROOT "/matcher.log",O_WRONLY|O_APPEND|O_CREAT|O_NOFOLLOW|O_NONBLOCK,0644);
     if(fd>=0) {
@@ -103,53 +115,43 @@ int main(void) {
         if(!log_file) close(fd);
     }
     const struct qm_config cfg={QM_ROOT,"/mnt/sandbox"};
-    struct seen seen[16]={0};
-    log_line("Version " QM_VERSION "; source " QM_ROOT "/original/" QM_MODULE);
-    status("Waiting for a native game. Matched modules stay in named folders under " QM_ROOT ".");
-    notify("" QM_VERSION " ready. Launch a game. Copies stay in " QM_ROOT ".");
-    for(;;) {
-        struct stat stop;
-        if(!lstat(QM_ROOT "/stop",&stop)) break;
-        uint64_t now=milliseconds();if(!now) break;
-        struct process running[16];int n=processes(running);
-        if(n<0) {usleep(1000000);continue;}
-        for(unsigned i=0;i<16;i++) seen[i].visible=0;
-        for(int p=0;p<n;p++) {
-            struct seen *s=NULL;
-            for(unsigned i=0;i<16;i++) if(seen[i].used && same(&seen[i].process,&running[p])) {s=&seen[i];break;}
-            if(!s) for(unsigned i=0;i<16;i++) if(!seen[i].used) {
-                s=&seen[i];memset(s,0,sizeof *s);s->used=1;s->process=running[p];s->since=now;
-                log_line("Game process %d, title %s detected",running[p].pid,running[p].title);break;
+    char why[512]="No running native game found. Open the game, then launch the converter again.";
+    char last[512]={0};int result_code=1;
+    log_line("Version " QM_VERSION "; single conversion, then exit; source " QM_ROOT "/original/" QM_MODULE);
+    status("Checking the currently running game. The payload exits after conversion.");
+    for(unsigned attempt=0;attempt<10;attempt++) {
+        struct process running[16];struct scan scan;int n=processes(running,&scan);
+        log_line("Scan %u: %u records, %u eboot candidates, %u rejected titles, %d games, errno %d",
+                 attempt+1,scan.records,scan.candidates,scan.rejected,n,scan.error);
+        if(n<0) snprintf(why,sizeof why,"Cannot enumerate running applications (errno %d)",scan.error);
+        else if(n==0) snprintf(why,sizeof why,"No running native game found. Open the game, then launch the converter again.");
+        else if(n!=1) {
+            snprintf(why,sizeof why,"Found %d native game processes; leave only the intended game running and try again.",n);
+            break;
+        } else {
+            struct qm_host host={0};struct qm_result result={0};
+            log_line("Game process %d, title %s detected",running[0].pid,running[0].title);
+            int rc=qm_detect(&cfg,running[0].title,&host,why,sizeof why);
+            if(!rc && !still_running(&running[0])) {
+                snprintf(why,sizeof why,"The game process changed during detection. Run the converter again.");
+                break;
             }
-            if(!s) continue;
-            s->visible=1;
-            if(s->finished || now<s->next) continue;
-            s->next=now+5000;
-            struct qm_host host={0};struct qm_result result={0};char why[512]={0},still[10];
-            int rc=qm_detect(&cfg,s->process.title,&host,why,sizeof why);
-            if(!rc && (!app_title(s->process.pid,still) || strcmp(still,s->process.title))) continue;
             if(!rc) rc=qm_convert(&cfg,&host,&result,why,sizeof why);
             if(!rc) {
                 char message[1024];
-                snprintf(message,sizeof message,"Ready: %s (%s)\nSDK %08x/%08x\n%s\nSHA-256 %s",
+                snprintf(message,sizeof message,"Ready: %s (%s)\nSDK %08x/%08x\n%s\nSHA-256 %s\nConversion complete. Payload exiting.",
                          host.name,host.version,host.words[0],host.words[1],result.path,result.sha256);
                 status(message);log_line("%s",message);
                 log_line("Reference %s; %s; %d changed bytes; original preserved",host.reference,
                          result.reused?"existing verified copy reused":"new copy verified",result.changed_bytes);
-                notify("%s matched.\n%s",host.name,result.path);s->finished=1;
-            } else {
-                if(strcmp(s->error,why)) {
-                    snprintf(s->error,sizeof s->error,"%s",why);
-                    log_line("%s: %s",s->process.title,why);status(why);
-                }
-                if(now-s->since>=120000) {
-                    notify("could not prepare %s: %s",s->process.title,why);s->finished=1;
-                }
+                notify("%s matched. Payload closing.\n%s",host.name,result.path);
+                result_code=0;break;
             }
         }
-        for(unsigned i=0;i<16;i++) if(seen[i].used && !seen[i].visible) memset(&seen[i],0,sizeof seen[i]);
-        usleep(1000000);
+        if(strcmp(last,why)) {snprintf(last,sizeof last,"%s",why);log_line("%s",why);status(why);}
+        if(attempt<9) usleep(1000000);
     }
-    status("Stopped. Remove " QM_ROOT "/stop before launching the matcher again.");
-    log_line("Matcher stopped");if(log_file) fclose(log_file);close(lock);return 0;
+    if(result_code) {status(why);notify("%s\nPayload closing.",why);}
+    log_line("Payload exiting with status %d",result_code);
+    if(log_file) fclose(log_file);close(lock);return result_code;
 }

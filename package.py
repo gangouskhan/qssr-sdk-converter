@@ -47,7 +47,7 @@ def package(output):
     (output/'source-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     assets=[p for p in sorted(output.iterdir()) if p.is_file() and p.name not in ('SHA256SUMS','release-verification.json')]
     (output/'SHA256SUMS').write_text(''.join(sha(p)+'  '+p.name+'\n' for p in assets))
-    receipt={'version':info['version'],'elf_sha256':sha(binary),'source_files':len(files),'module_included':False,'research_captures_included':False,'elf_bytes':binary.stat().st_size,'archive':archive.name,'archive_sha256':sha(archive),'sdk_runtime_sha256':info['sdk_runtime_sha256'],'native_console_tested':False}
+    receipt={'version':info['version'],'elf_sha256':sha(binary),'source_files':len(files),'module_included':False,'research_captures_included':False,'elf_bytes':binary.stat().st_size,'archive':archive.name,'archive_sha256':sha(archive),'sdk_runtime_sha256':info['sdk_runtime_sha256'],'native_console_tested':info.get('console_tested',False)}
     (output/'release-verification.json').write_text(json.dumps(receipt,indent=2)+'\n')
     print(json.dumps(receipt,indent=2))
 

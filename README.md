@@ -7,8 +7,8 @@ A PS5 ELF payload that creates an SDK-matched copy of your original QSSR module 
 1. Download **QSSR.SDK.Matcher.elf** from [Releases](https://github.com/gangouskhan/qssr-sdk-converter/releases).
 2. Upload the ELF to `/data/qssrconversion/QSSR.SDK.Matcher.elf` on your PS5.
 3. Create `/data/qssrconversion/original/` and put your **untouched** `libScePsmlMfsr2b.prx` inside it.
-4. Launch the ELF through your usual homebrew payload loader, or use **Launch ELF** in Web File Manager.
-5. Start the game you want to use the module with. If it is already running, leave it open. Wait for the converter's completion notification.
+4. Start the game you want to use the module with and leave it open.
+5. Launch the ELF remotely through your usual payload sender, or use **Launch ELF** in Web File Manager. The converter detects the running game, creates or verifies its matched module, shows a completion notification, and **exits automatically**.
 6. Open `/data/qssrconversion/<Game name>/`. Copy its generated `libScePsmlMfsr2b.prx` to the location required by your game or QSSR payload, and set that destination file's permissions to `0755`.
 
 For example, a game named `Your Game` produces:
@@ -26,7 +26,9 @@ The original module must be 927,818 bytes with SHA-256:
 3e038374368d196c9bc42cc0167e80a63f29d4413d7110e4233b3bfb3ae25a18
 ```
 
-Each game folder also contains `match.json` with the SDK values and checksums. Status and logs are in `/data/qssrconversion/`. Create a file named `stop` there to stop the watcher; remove it before starting again.
+Each game folder also contains `match.json` with the SDK values and checksums. Status and logs are in `/data/qssrconversion/status.txt` and `matcher.log`. Run the ELF again for another game or an updated game version. It makes one conversion per launch and does not remain running in the background. If detection or conversion fails, it reports the error and exits after a bounded retry period of approximately ten seconds. Leave only the intended native game running.
+
+When upgrading from the old 1.0.x watcher, first create `/data/qssrconversion/stop` and wait for `status.txt` to say `Stopped`, or restart the console. The old watcher must release its instance lock before the new converter can run. Version 1.1.0 does not use the stop file.
 
 The converter reads SDK declarations from the running title's mounted files, including backported installations. The game or its QSSR payload still needs to load and use the resulting module. The original module is not included in this repository or its release downloads.
 
@@ -45,7 +47,14 @@ Offline conversion tests require your own original module:
 ```sh
 python3 test.py --reference /path/to/libScePsmlMfsr2b.prx
 python3 test.py --reference /path/to/libScePsmlMfsr2b.prx --sanitize
+python3 test_watcher.py
+python3 test_single_run.py
+python3 test_single_run.py --sanitize
 ```
+
+Version 1.1.0 uses the corrected application-info title-ID offset (`0x10`) and follows the returned process-record sizes. Its process-discovery and entry-point tests cover successful conversion, cache reuse, missing or ambiguous games, changing processes, unreadable metadata and failures, including automatic payload termination.
+
+The 1.1.0 ELF was tested on firmware 14.42 with Grand Theft Auto IV already running. The first remote launch created a verified copy with mode `0755`; the second reused the same copy. Both launches completed and exited, and the untouched original retained its SHA-256.
 
 ## License
 
