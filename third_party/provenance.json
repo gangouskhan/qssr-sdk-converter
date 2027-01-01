@@ -1,0 +1,13 @@
+{
+  "VI.QSSR": {
+    "base_commit": "1ac5d6a8145204eecaa59280733b77db186ebcc2",
+    "sdk_reader": "local sdkmatch2 implementation reused in b12-sdkmatch1",
+    "license": "GPL-3.0-or-later"
+  },
+  "jsmn": {
+    "repository": "https://github.com/zserge/jsmn",
+    "tag": "v1.1.0",
+    "blob_sha": "b95368a2061ed52e817f8dbd885d3a1f477efccc",
+    "license": "MIT"
+  }
+}
